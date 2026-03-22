@@ -5,7 +5,7 @@ A React portfolio application built with **Vite**. CI/CD is **GitHub Actions**: 
 ## Tech Stack
 
 - **React 19** + **Vite 8**
-- **Node.js 22** (local dev and CI — see `.github/workflows/ci-cd.yml`)
+- **Node.js 24** (local dev and CI — see `.github/workflows/ci-cd.yml`)
 - **npm** for package management
 - **Docker** (multi-stage: Node build → Nginx serve) for containerized deployment
 - **GitHub Actions** — CI/CD, GitHub Pages (staging), optional AWS static deploy, CodeQL
