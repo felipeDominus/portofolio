@@ -6,7 +6,6 @@ on:
   pull_request:
     branches: [main, master]
 
-# Only one run per ref at a time (avoid overlapping deploys)
 concurrency:
   group: ci-cd-${{ github.ref }}
   cancel-in-progress: true
@@ -81,8 +80,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # --- GitHub Pages (static site from dist/) ---
-  # Repo Settings → Pages → Build and deployment → Source: GitHub Actions (required once).
   pages_build:
     name: Build GitHub Pages
     runs-on: ubuntu-latest
@@ -141,15 +138,11 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
-  # --- AWS (S3 + CloudFront) — see docs/AWS-DEPLOYMENT.md ---
-  # Secrets (AWS_* keys, AWS_ROLE_ARN) are masked in Actions logs. Repository variables used below may appear
-  # in step output—do not echo them and restrict who can view workflow runs. Never print env or credentials.
   aws_deploy:
     name: Deploy to AWS (S3 + CloudFront)
     runs-on: ubuntu-latest
     needs: ci
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && vars.AWS_S3_BUCKET != ''
-    # Shows the production URL on the job (like Pages) when repository variable AWS_DEPLOYMENT_URL is set, e.g. https://dxxxx.cloudfront.net/
     environment:
       name: aws-production
       url: ${{ vars.AWS_DEPLOYMENT_URL }}
