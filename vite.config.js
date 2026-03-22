@@ -7,7 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 // https://vite.dev/config/
 // Base path differs by hosting target:
-// - Firebase Hosting / custom domain: '/'
+// - Production / custom domain (e.g. AWS): '/' via VITE_BASE
 // - GitHub Pages project site: '/<repo>/'
 //
 // Prefer explicit override for predictable builds.

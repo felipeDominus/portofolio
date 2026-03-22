@@ -2,7 +2,16 @@
 
 This guide walks through **everything** you need to host this Vite SPA on AWS and deploy from **GitHub Actions**: S3 (private bucket), CloudFront (CDN + TLS), and CI authentication (**IAM**—either an IAM user with access keys, or **GitHub OIDC → IAM role**, which is the closest equivalent to a “service account” with short-lived credentials).
 
+**Relationship to GitHub Actions:** The workflow can publish **two** static sites when configured: **GitHub Pages** (staging, `pages_build` → `pages_deploy`) and **AWS** (production, `aws_deploy` when repository variable `AWS_S3_BUCKET` is set). This file covers **AWS only**—bucket, CloudFront, and credentials. For job order, triggers, and Pages vs AWS, see [CI-CD-ARCHITECTURE.md](./CI-CD-ARCHITECTURE.md).
+
 **Staging:** You can keep **GitHub Pages** as a free preview (`VITE_BASE=/<repo>/`). **Production on AWS** uses `VITE_BASE=/` (see [CI-CD-ARCHITECTURE.md](./CI-CD-ARCHITECTURE.md)).
+
+### Security and this public document
+
+- **Nothing in this repo should be a copy of your real credentials.** Use GitHub **Secrets** for access keys, `AWS_ROLE_ARN`, and similar—never commit them, paste them into issues, or put them in tracked `.env` files.
+- **Account IDs, ARNs, bucket names, and CloudFront IDs** in examples below are **placeholders** (e.g. `your-bucket`, `111111111111`, `E123456789EXAM`). Replace them with **your** values in the AWS Console and in GitHub; do not treat example numbers as real identifiers.
+- **Workflow logs:** GitHub **redacts secret values** in Actions output. **Repository variables** (bucket name, distribution ID, region) are **not** automatically redacted and can appear in command lines in logs—restrict who can view **Actions** and **Environments** for this repository. Prefer **OIDC (Option B)** over long-lived IAM access keys.
+- This file describes **patterns**; keep the actual policy JSON and trust policy in **your** AWS account and in **GitHub Secrets**, not in the git history of a public fork.
 
 ---
 
@@ -25,7 +34,7 @@ This repo’s workflow ([`.github/workflows/ci-cd.yml`](../.github/workflows/ci-
 - **GitHub repo** where Actions run (same repo as this code).
 - **Optional custom domain:** DNS control; **ACM public certificate in `us-east-1`** is required for CloudFront custom hostnames (ACM for CloudFront must be in **us-east-1**).
 
-Throughout this doc, placeholders use account `123456789012`, bucket `your-bucket`, CloudFront distribution id `EDFDVBD6EXAMPLE`, GitHub org `YOUR_GITHUB_ORG` and repo `YOUR_REPO`. Replace with your values.
+Throughout this doc, examples use **placeholder** names only: bucket `your-bucket`, account id `111111111111` (replace with your 12-digit ID), CloudFront id `E123456789ABC`, GitHub `YOUR_GITHUB_ORG` / `YOUR_REPO`. They are not real resources.
 
 ---
 
@@ -76,7 +85,7 @@ Do these in order the first time:
 - **Console:** top-right account menu → **Account** — copy **Account ID** (12 digits).
 - **CLI:** `aws sts get-caller-identity --query Account --output text`
 
-You will use this in IAM ARNs (e.g. `arn:aws:iam::123456789012:role/...`).
+You will use this in IAM ARNs (e.g. `arn:aws:iam::<your-account-id>:role/<role-name>`).
 
 ---
 
@@ -98,7 +107,8 @@ You will use this in IAM ARNs (e.g. `arn:aws:iam::123456789012:role/...`).
 3. Under **Origin access:** choose **Origin access control settings** → **Create control setting** (OAC). Use the recommended signing behavior.
 4. After you save the distribution draft, AWS shows a **bucket policy** snippet. Apply it to the bucket so CloudFront’s OAC principal can `s3:GetObject` on `arn:aws:s3:::your-bucket/*`.
 5. **Default cache behavior:** defaults are usually fine to start; you can tune caching later.
-6. Create the distribution and wait until **Deployed**. Copy the **Distribution ID** (for `AWS_CLOUDFRONT_DISTRIBUTION_ID`).
+6. **Default root object:** Set to **`index.html`** (under the distribution’s **General** settings, or when creating the distribution—field name may vary slightly by console version). This makes **`/`** return the SPA; without it, the root URL often returns **AccessDenied** for a **private** S3 origin behind OAC.
+7. Create the distribution and wait until **Deployed**. Copy the **Distribution ID** (for `AWS_CLOUDFRONT_DISTRIBUTION_ID`).
 
 ### Custom error responses (SPA)
 
@@ -147,14 +157,14 @@ Whether you use an **IAM user** (Option A) or an **IAM role** (Option B), attach
       "Sid": "InvalidateCloudFront",
       "Effect": "Allow",
       "Action": "cloudfront:CreateInvalidation",
-      "Resource": "arn:aws:cloudfront::123456789012:distribution/EDFDVBD6EXAMPLE"
+      "Resource": "arn:aws:cloudfront::111111111111:distribution/E123456789ABC"
     }
   ]
 }
 ```
 
 - **`s3:ListBucket`** on the bucket ARN is required for `aws s3 sync` to list prefixes.
-- **`cloudfront:CreateInvalidation`** must target the **full distribution ARN** as shown (not `*` unless you accept broader scope).
+- **`cloudfront:CreateInvalidation`** must target the **full distribution ARN** as shown—substitute your account id and distribution id (not the placeholder values above).
 
 ---
 
@@ -165,7 +175,7 @@ Use when you want the fastest setup. **Rotate keys** on a schedule; prefer Optio
 ### Create the IAM user
 
 1. **IAM** → **Users** → **Create user**.
-2. **User name:** e.g. `github-actions-portfolio-deploy`.
+2. **User name:** e.g. `example-ci-deploy-user` (pick your own; avoid reusing names from public examples verbatim if you prefer).
 3. **Provide user access to the AWS Management Console:** **no** (programmatic only).
 4. **Set permissions:** **Attach policies directly** is optional; easier: finish the user, then **Add permissions** → **Create inline policy** → JSON → paste the [shared policy](#iam-permissions-for-deployment-shared-policy) (adjusted for your bucket and distribution).
 5. Create the user.
@@ -223,7 +233,7 @@ On the role, **Trust relationships** → **Edit trust policy**. Use a policy tha
     {
       "Effect": "Allow",
       "Principal": {
-        "Federated": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+        "Federated": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
       },
       "Action": "sts:AssumeRoleWithWebIdentity",
       "Condition": {
@@ -239,7 +249,7 @@ On the role, **Trust relationships** → **Edit trust policy**. Use a policy tha
 }
 ```
 
-- Replace `123456789012` with your **account ID**.
+- Replace `111111111111` with your **account ID** (12 digits from the console or `aws sts get-caller-identity`).
 - Replace `YOUR_GITHUB_ORG/YOUR_REPO` with your GitHub **owner/name** (case-sensitive; for org `acme` and repo `portfolio`, use `repo:acme/portfolio:ref:refs/heads/main`).
 - If your default branch is **`master`**, use `refs/heads/master` instead of `main`.
 - To allow **both** `main` and `master`, you can use two statements or a wildcard pattern you are comfortable with (tighten as much as your workflow allows).
@@ -252,7 +262,7 @@ Attach the [same JSON policy](#iam-permissions-for-deployment-shared-policy) as 
 
 ### 5. Role ARN for GitHub
 
-**IAM** → **Roles** → your role → copy the **ARN**, e.g. `arn:aws:iam::123456789012:role/GitHubActionsPortfolioDeploy`.
+**IAM** → **Roles** → your role → copy the **ARN** from the console (e.g. `arn:aws:iam::<your-account-id>:role/<your-role-name>`)—paste that value into GitHub Secret `AWS_ROLE_ARN` only; do not commit it.
 
 | GitHub secret | Value |
 |---------------|--------|
@@ -282,7 +292,8 @@ Secrets are **encrypted**; workflow `if:` conditions **cannot** test whether a s
 |----------|----------|---------|---------|
 | `AWS_S3_BUCKET` | **Yes** (to enable deploy) | `your-bucket` | Non-empty value turns on the `aws_deploy` job |
 | `AWS_REGION` | Recommended | `eu-west-1` | Region for AWS API calls (defaults to `eu-west-1` in workflow if unset) |
-| `AWS_CLOUDFRONT_DISTRIBUTION_ID` | Optional | `EDFDVBD6EXAMPLE` | If set, workflow runs `create-invalidation` for `/*` |
+| `AWS_CLOUDFRONT_DISTRIBUTION_ID` | Optional | *(id from CloudFront console)* | If set, workflow runs `create-invalidation` for `/*` |
+| `AWS_DEPLOYMENT_URL` | Recommended | `https://dxxxx.cloudfront.net/` | **HTTPS** URL of the live site (CloudFront domain or custom domain). When set, the **`aws_deploy`** job shows a **View deployment** link in Actions (same idea as GitHub Pages). Use your distribution’s domain from the CloudFront console. |
 | `AWS_USE_OIDC` | For Option B | `true` | When exactly `true`, workflow uses `AWS_ROLE_ARN` (OIDC). Otherwise it expects access keys |
 
 ### Workflow permissions (OIDC)
@@ -337,10 +348,12 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ vars.AWS_REGION || 'eu-west-1' }}
-      - run: aws s3 sync dist/ "s3://${{ vars.AWS_S3_BUCKET }}/" --delete
+      - run: aws s3 sync dist/ "s3://${AWS_S3_BUCKET}/" --delete --only-show-errors
+        env:
+          AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET }}
 ```
 
-Exact steps match the repo; the snippet above may omit some `if:` / step names.
+Exact steps match the repo; the snippet above may omit some `if:` / step names. Credentials always use **`secrets.*`** (masked in logs); see [Security and this public document](#security-and-this-public-document).
 
 ---
 
@@ -374,17 +387,3 @@ Exact steps match the repo; the snippet above may omit some `if:` / step names.
 | **ECS Fargate** / **App Runner** | Good if you add the existing **Docker** image or a backend service. |
 
 Frontend: use **`VITE_API_URL`** when you add API calls.
-
----
-
-## Optional: `firebase.json` / `.firebaserc`
-
-Not used by the AWS GitHub Actions deploy. Optional for **Firebase CLI** locally. SPA behavior on AWS is configured in **CloudFront**, not `firebase.json`.
-
----
-
-## Migrating from Firebase Hosting
-
-- **TLS + CDN:** CloudFront + ACM (cert in **us-east-1**) replace Firebase-managed hosting.
-- **Deploy:** `aws s3 sync` + invalidation replace `firebase deploy`.
-- **CI auth:** Prefer **OIDC** (Option B) instead of storing long-lived GCP service account JSON in GitHub.
