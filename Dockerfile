@@ -10,10 +10,10 @@ COPY . .
 ENV NODE_ENV=production
 RUN npm run build
 
-# Production stage
+# Production: nginx (not Apache) — static SPA + long cache for hashed assets; see nginx.conf
 FROM nginx:alpine AS runner
 
-# Copy custom nginx config
+# Site config
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 # Copy built assets from builder
