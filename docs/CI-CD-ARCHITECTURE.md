@@ -8,10 +8,10 @@ This document describes the end-to-end CI/CD setup: workflows, jobs, Docker, and
 
 | Workflow | File | Triggers | Purpose |
 |----------|------|----------|---------|
-| **CI/CD** | `.github/workflows/ci-cd.yml` | `push` / `pull_request` to `main` or `master` | Lint, build, **GitHub Pages** (`pages_build` → `pages_deploy`) on push to `main`/`master`, Docker image push to GHCR; **Firebase Hosting** jobs are defined but **disabled** (`if: false && …`) until you enable them |
+| **CI/CD** | `.github/workflows/ci-cd.yml` | `push` / `pull_request` to `main` or `master` | Lint, build, **GitHub Pages** (`pages_build` → `pages_deploy`) on push to `main`/`master`, Docker image push to GHCR, optional **`aws_deploy`** (S3 + CloudFront) when repository variable `AWS_S3_BUCKET` is set |
 | **CodeQL** | `.github/workflows/codeql.yml` | `push` / `pull_request` to `main` or `master` | Security and code quality analysis |
 
-**Static hosting:** **GitHub Pages** is deployed by Actions (`upload-pages-artifact` + `deploy-pages`). Set **Settings → Pages → Source: GitHub Actions** on the repo. **Firebase** deploy steps are **off** until you flip the `if:` conditions and add secrets (see [FIREBASE-HOSTING.md](./FIREBASE-HOSTING.md)); [`firebase.json`](../firebase.json) matches that optional path.
+**Static hosting:** **GitHub Pages** is deployed by Actions (`upload-pages-artifact` + `deploy-pages`) for a **staging** URL with subpath `VITE_BASE`. Set **Settings → Pages → Source: GitHub Actions** on the repo. **Production** on **AWS** (S3 private bucket + CloudFront) is documented in [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md); the workflow job `aws_deploy` syncs `dist/` after a root-path build (`VITE_BASE=/`). [`firebase.json`](../firebase.json) is not used by AWS CI; it only matters if you use the Firebase CLI locally.
 
 ### Architecture diagram (Mermaid)
 
@@ -42,9 +42,10 @@ flowchart TB
 
   A5 --> branch{event?}
 
-  branch -->|pull_request| firebase_preview
+  branch -->|pull_request| pr_only[CI only on PR]
+  branch -->|push to main/master| pages_flow["pages_build → pages_deploy"]
   branch -->|push to main/master| cd_job
-  branch -->|push to main/master| firebase_hosting
+  branch -->|push to main/master| aws_deploy
 
   subgraph cd_job["CD job: Docker Build & Push"]
     B1[Checkout]
@@ -56,24 +57,15 @@ flowchart TB
     B5 --> GHCR[ghcr.io/owner/repo]
   end
 
-  subgraph firebase_preview["Firebase Hosting — Preview disabled until if updated"]
-    F1[Checkout]
-    F2[Setup Node]
-    F3[npm ci]
-    F4[Build with VITE_BASE=/]
-    F5[Deploy preview channel]
-    F1 --> F2 --> F3 --> F4 --> F5
-    F5 --> PreviewURL[PR preview URL]
-  end
-
-  subgraph firebase_hosting["Firebase Hosting — Production disabled until if updated"]
-    H1[Checkout]
-    H2[Setup Node]
-    H3[npm ci]
-    H4[Build with VITE_BASE=/]
-    H5[Deploy live channel]
-    H1 --> H2 --> H3 --> H4 --> H5
-    H5 --> Live[Firebase live site]
+  subgraph aws_deploy["aws_deploy — when AWS_S3_BUCKET is set"]
+    W1[Checkout]
+    W2[Setup Node]
+    W3[npm ci]
+    W4[Build with VITE_BASE=/]
+    W5[configure-aws-credentials]
+    W6[s3 sync + optional CloudFront invalidation]
+    W1 --> W2 --> W3 --> W4 --> W5 --> W6
+    W6 --> S3CF[S3 + CloudFront]
   end
 
   subgraph codeql_job["CodeQL workflow: Analyze"]
@@ -125,13 +117,13 @@ flowchart LR
 │  5. Build (npm run build)                                                │
 └─────────────────────────────────────────────────────────────────────────┘
                               │
-         ┌────────────────────┼────────────────────┐
-         │ pull_request       │ push main/master   │
-         ▼                    ▼                    ▼
-┌──────────────────┐  ┌──────────────────┐  ┌──────────────────────────────┐
-│ Firebase preview │  │ Docker push GHCR │  │ Firebase Hosting (live)      │
-│ job if: disabled │  │ multi-stage img  │  │ job if: disabled             │
-└──────────────────┘  └──────────────────┘  └──────────────────────────────┘
+         ┌────────────────────┼────────────────────┬────────────────────┐
+         │ pull_request       │ push main/master │ push main/master   │
+         ▼                    ▼                    ▼                    ▼
+┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐  ┌────────────────────────────┐
+│ CI (+ CodeQL)    │  │ GitHub Pages     │  │ Docker push GHCR │  │ aws_deploy (if bucket var) │
+│                  │  │ staging build    │  │ multi-stage img  │  │ S3 sync + CloudFront       │
+└──────────────────┘  └──────────────────┘  └──────────────────┘  └────────────────────────────┘
 ```
 
 **CodeQL workflow** runs in parallel with CI (separate workflow):
@@ -160,7 +152,7 @@ push or pull_request
 
 ### Job 1: `ci` — Lint & Build
 
-Runs on every push and every PR. Must pass before the **cd** job on pushes to `main`/`master`, and before Firebase jobs when those are enabled (`needs: ci`).
+Runs on every push and every PR. Must pass before the **cd**, **pages_build**, and **aws_deploy** jobs on pushes to `main`/`master` (`needs: ci`).
 
 | Step | Action | Purpose |
 |------|--------|---------|
@@ -184,33 +176,23 @@ Runs only on **push** to `main` or `master` (not on PRs). Depends on `ci` passin
 
 **Output:** Image available as e.g. `ghcr.io/<owner>/<repo>:latest`, branch tag, SHA tag.
 
-### Job 3: `firebase_preview` — Firebase Hosting (preview)
+### Job 3: `aws_deploy` — AWS S3 + CloudFront (optional production)
 
-Defined in the workflow; **skipped** until you change `if:` from `false && github.event_name == 'pull_request'` to `github.event_name == 'pull_request'` and configure secrets. Uses `FirebaseExtended/action-hosting-deploy@v0`.
-
-| Step | Action | Purpose |
-|------|--------|---------|
-| **Checkout** | `actions/checkout@v5` | Clone the repo. |
-| **Setup Node.js** | `actions/setup-node@v5` | Node 22 + npm cache. |
-| **Install dependencies** | `npm ci` | Same as CI. |
-| **Build** | `npm run build` with `NODE_ENV=production` and **`VITE_BASE=/`** | Root base path for Firebase preview URLs. |
-| **Deploy** | Firebase Hosting deploy action | Deploy to channel `pr-<number>`, expires in 7 days; comments preview URL on the PR (`pull-requests: write`). |
-
-**Secrets:** `FIREBASE_SERVICE_ACCOUNT`, `FIREBASE_PROJECT_ID` (see [FIREBASE-HOSTING.md](./FIREBASE-HOSTING.md)).
-
-### Job 4: `firebase_hosting` — Firebase Hosting (production)
-
-Defined in the workflow; **skipped** until you change `if:` from `false && github.event_name == 'push' && …` to the push/main condition without `false &&`. Depends on `ci` passing.
+Runs only on **push** to `main` or `master` when repository variable **`AWS_S3_BUCKET`** is non-empty. Depends on `ci` passing. Full setup: [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md).
 
 | Step | Action | Purpose |
 |------|--------|---------|
 | **Checkout** | `actions/checkout@v5` | Clone the repo. |
 | **Setup Node.js** | `actions/setup-node@v5` | Node 22 + npm cache. |
 | **Install dependencies** | `npm ci` | Same as CI. |
-| **Build** | `npm run build` with `NODE_ENV=production` and **`VITE_BASE=/`** | Production bundle for Firebase. |
-| **Deploy** | Firebase Hosting deploy action | Deploy to **`live`** channel. |
+| **Build** | `npm run build` with `NODE_ENV=production` and **`VITE_BASE=/`** | Production bundle for root-hosted domain. |
+| **Configure AWS credentials** | `aws-actions/configure-aws-credentials@v4` | **OIDC** when `AWS_USE_OIDC` is `true` and secret `AWS_ROLE_ARN` is set; otherwise IAM user keys from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`. |
+| **Sync to S3** | `aws s3 sync dist/ … --delete` | Publish static assets to the private bucket. |
+| **Invalidate CloudFront** | `aws cloudfront create-invalidation` | Runs when `AWS_CLOUDFRONT_DISTRIBUTION_ID` is set. |
 
-**Output (when enabled):** Site served on your Firebase Hosting domain (e.g. `*.web.app` or custom domain).
+**Permissions:** `contents: read`, `id-token: write` (required for OIDC; harmless for access-key auth).
+
+**Variables / secrets:** See [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md) (bucket, region, distribution id, OIDC vs keys).
 
 ---
 
@@ -278,9 +260,9 @@ Excluded from the Docker build context to keep the image small and avoid invalid
 2. **Local pre-commit hook (Husky)** runs on every `git commit`: `npm run lint`. This prevents committing code that fails ESLint before it even reaches CI.  
 3. **CI job** runs: checkout → setup Node 22 → `npm ci` → lint → build.  
    **CodeQL** runs in parallel: checkout → init CodeQL → analyze.
-4. On **pull request:** **CI** (and CodeQL) run. **Firebase preview** is defined but skipped while `if: false && …` is in place.
-5. On **push to main/master:** **`pages_build`** builds with the correct `VITE_BASE` for GitHub Pages, uploads `dist/`; **`pages_deploy`** publishes to GitHub Pages (requires **Settings → Pages → Source: GitHub Actions**). The **CD job** builds the Docker image and pushes to `ghcr.io/<owner>/<repo>`. **Firebase production** is defined but skipped until you enable its `if:`.
-6. **Results:** Public site on `https://<user>.github.io/<repo>/` (project repo) or your org/user Pages URL; container image `ghcr.io/<owner>/<repo>:latest` (and branch/SHA tags). After you enable Firebase jobs and secrets, preview URLs on PRs and the live Firebase site behave as in [FIREBASE-HOSTING.md](./FIREBASE-HOSTING.md).
+4. On **pull request:** **CI** (and CodeQL) run.
+5. On **push to main/master:** **`pages_build`** builds with the correct `VITE_BASE` for GitHub Pages, uploads `dist/`; **`pages_deploy`** publishes to GitHub Pages (requires **Settings → Pages → Source: GitHub Actions**). The **CD job** builds the Docker image and pushes to `ghcr.io/<owner>/<repo>`. **`aws_deploy`** runs when **`AWS_S3_BUCKET`** is set, syncing `dist/` to S3 and optionally invalidating CloudFront.
+6. **Results:** Staging site on `https://<user>.github.io/<repo>/` (project repo) or your org/user Pages URL; container image `ghcr.io/<owner>/<repo>:latest` (and branch/SHA tags). Production static hosting on AWS when S3/CloudFront and workflow variables are configured ([AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md)).
 
 ---
 
@@ -295,7 +277,7 @@ Excluded from the Docker build context to keep the image small and avoid invalid
 | **GHCR login + metadata** | Authenticates and defines image tags/labels. |
 | **Build and push** | Produces and publishes the container image. |
 | **upload-pages-artifact + deploy-pages** | Publishes `dist/` to **GitHub Pages** after `pages_build` (push to `main`/`master`). |
-| **Firebase Hosting deploy** | Publishes `dist/` to preview (PR) or **live** (main/master) when those jobs are enabled. |
+| **AWS CLI (S3 sync + CloudFront invalidation)** | Publishes `dist/` to **S3** and refreshes the CDN when `aws_deploy` runs. |
 | **Initialize CodeQL** | Prepares the CodeQL database for the chosen language. |
 | **Perform CodeQL Analysis** | Runs security/quality queries and reports results. |
 | **Nginx** | Serves the static `dist/` in the Docker image and handles SPA routing and caching. |
