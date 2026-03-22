@@ -11,7 +11,36 @@ This document describes the end-to-end CI/CD setup: workflows, jobs, Docker, and
 | **CI/CD** | `.github/workflows/ci-cd.yml` | `push` / `pull_request` to `main` or `master` | Lint, build, **GitHub Pages** (`pages_build` → `pages_deploy`) on push to `main`/`master`, Docker image push to GHCR, optional **`aws_deploy`** (S3 + CloudFront) when repository variable `AWS_S3_BUCKET` is set |
 | **CodeQL** | `.github/workflows/codeql.yml` | `push` / `pull_request` to `main` or `master` | Security and code quality analysis |
 
-**Static hosting:** **GitHub Pages** is deployed by Actions (`upload-pages-artifact` + `deploy-pages`) for a **staging** URL with subpath `VITE_BASE`. Set **Settings → Pages → Source: GitHub Actions** on the repo. **Production** on **AWS** (S3 private bucket + CloudFront) is documented in [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md); the workflow job `aws_deploy` syncs `dist/` after a root-path build (`VITE_BASE=/`). [`firebase.json`](../firebase.json) is not used by AWS CI; it only matters if you use the Firebase CLI locally.
+## Dual static deployments
+
+Two separate static publishes run from the same workflow on **push** to `main` or `master`: **GitHub Pages** (staging) and, when configured, **AWS** (production). Step-by-step job definitions are under **Job 3** and **Job 4** in this document.
+
+### GitHub Pages vs AWS
+
+| | **GitHub Pages** | **AWS (S3 + CloudFront)** |
+|---|------------------|---------------------------|
+| **Role** | Staging / preview URL | Production site |
+| **`VITE_BASE`** | `/<repo>/` for project repos, or `/` for `*.github.io` repos | `/` (root-hosted domain) |
+| **Jobs** | `pages_build` → `pages_deploy` | `aws_deploy` |
+| **Gating** | Push to `main`/`master`; repo **Settings → Pages → Source: GitHub Actions** | Repository variable **`AWS_S3_BUCKET`** non-empty |
+| **IAM / OIDC** | Not applicable | [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md) |
+
+### Runtime (where traffic goes)
+
+```mermaid
+flowchart LR
+  U1[Users] --> PagesURL[GitHubPages_staging]
+  U2[Users] --> CF[CloudFront]
+  CF --> S3Priv[S3_private_OAC]
+```
+
+CI uploads build output only on **`main`/`master` pushes** (not on pull requests): `pages_build` / `pages_deploy` publish to Pages; `aws_deploy` syncs to S3 when the bucket variable is set. End users reach production **through CloudFront**, not by browsing the S3 bucket directly.
+
+### Production AWS stack (summary)
+
+- **S3:** Private bucket; **CloudFront** with **Origin Access Control (OAC)** and a bucket policy that allows only CloudFront to read objects.
+- **CloudFront:** **Default root object** `index.html` so `/` resolves after deploy; **custom error responses** map 403/404 to `index.html` with 200 for SPA deep links (see [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md)).
+- **Deploy identity:** IAM user with access keys, or **OIDC → IAM role**, with a least-privilege policy (S3 sync + invalidation only)—policy JSON lives in that doc, not duplicated here.
 
 ### Architecture diagram (Mermaid)
 
@@ -102,29 +131,7 @@ flowchart LR
   builder --> runner
 ```
 
-**Pipeline flow (CI/CD workflow):**
-
-```
-                    push or pull_request
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│  CI job (Lint & Build)                                                   │
-│  1. Checkout repo                                                        │
-│  2. Setup Node.js 22                                                     │
-│  3. Install dependencies (npm ci)                                        │
-│  4. Lint (npm run lint)                                                  │
-│  5. Build (npm run build)                                                │
-└─────────────────────────────────────────────────────────────────────────┘
-                              │
-         ┌────────────────────┼────────────────────┬────────────────────┐
-         │ pull_request       │ push main/master │ push main/master   │
-         ▼                    ▼                    ▼                    ▼
-┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐  ┌────────────────────────────┐
-│ CI (+ CodeQL)    │  │ GitHub Pages     │  │ Docker push GHCR │  │ aws_deploy (if bucket var) │
-│                  │  │ staging build    │  │ multi-stage img  │  │ S3 sync + CloudFront       │
-└──────────────────┘  └──────────────────┘  └──────────────────┘  └────────────────────────────┘
-```
+**Pipeline flow (CI/CD workflow):** PRs run **CI** only (plus CodeQL). Pushes to `main`/`master` run **CI**, then in parallel **Pages** (`pages_build` → `pages_deploy`), **Docker** (`cd`), and optionally **`aws_deploy`** when `AWS_S3_BUCKET` is set. See [Dual static deployments](#dual-static-deployments) for staging vs production.
 
 **CodeQL workflow** runs in parallel with CI (separate workflow):
 
@@ -176,9 +183,34 @@ Runs only on **push** to `main` or `master` (not on PRs). Depends on `ci` passin
 
 **Output:** Image available as e.g. `ghcr.io/<owner>/<repo>:latest`, branch tag, SHA tag.
 
-### Job 3: `aws_deploy` — AWS S3 + CloudFront (optional production)
+### Job 3: pages_build and pages_deploy (staging)
 
-Runs only on **push** to `main` or `master` when repository variable **`AWS_S3_BUCKET`** is non-empty. Depends on `ci` passing. Full setup: [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md).
+Runs only on **push** to `main` or `master` (not on PRs). **`pages_build`** depends on **`ci`**; **`pages_deploy`** depends on **`pages_build`**. Requires **Settings → Pages → Build and deployment → Source: GitHub Actions** (one-time repo setup).
+
+#### `pages_build` — Build GitHub Pages
+
+| Step | Action | Purpose |
+|------|--------|---------|
+| **Checkout** | `actions/checkout@v5` | Clone the repository. |
+| **Setup Node.js** | `actions/setup-node@v5` | Node **22** and npm cache. |
+| **Install dependencies** | `npm ci` | Reproducible install from `package-lock.json`. |
+| **Set Vite base for GitHub Pages** | Shell step with `GITHUB_OUTPUT` | If the repo name ends with **`.github.io`**, sets **`VITE_BASE=/`** (user/org site); otherwise **`VITE_BASE=/<repo>/`** (project site under `/<repo>/`). |
+| **Build** | `npm run build` with `NODE_ENV=production` and **`VITE_BASE`** from the step above | Staging bundle for the Pages URL path. |
+| **Upload Pages artifact** | `actions/upload-pages-artifact@v3` | Uploads `dist/` for the deploy job. |
+
+**Permissions:** `contents: read`.
+
+#### `pages_deploy` — Deploy GitHub Pages
+
+| Step | Action | Purpose |
+|------|--------|---------|
+| **Deploy to GitHub Pages** | `actions/deploy-pages@v4` | Publishes the artifact to the **github-pages** environment. |
+
+**Permissions:** `pages: write`, `id-token: write`. **Environment:** `github-pages` (exposes deployment URL). The workflow sets `environment.url` from the deploy step output so the run shows the live Pages link.
+
+### Job 4: aws_deploy — AWS S3 + CloudFront (optional production)
+
+Runs only on **push** to `main` or `master` when repository variable **`AWS_S3_BUCKET`** is non-empty. Depends on `ci` passing. **Traffic is served via CloudFront** (TLS, caching, SPA behavior); the bucket stays private behind **OAC**. Default root object and custom error responses for the SPA are set on the distribution—see [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md). Full IAM/OIDC setup: same doc.
 
 | Step | Action | Purpose |
 |------|--------|---------|
@@ -189,10 +221,11 @@ Runs only on **push** to `main` or `master` when repository variable **`AWS_S3_B
 | **Configure AWS credentials** | `aws-actions/configure-aws-credentials@v4` | **OIDC** when `AWS_USE_OIDC` is `true` and secret `AWS_ROLE_ARN` is set; otherwise IAM user keys from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`. |
 | **Sync to S3** | `aws s3 sync dist/ … --delete` | Publish static assets to the private bucket. |
 | **Invalidate CloudFront** | `aws cloudfront create-invalidation` | Runs when `AWS_CLOUDFRONT_DISTRIBUTION_ID` is set. |
+| **Deployment link (GitHub)** | `environment: aws-production` + `url` | When repository variable **`AWS_DEPLOYMENT_URL`** is set to your live **HTTPS** URL (e.g. CloudFront domain), the job shows **View deployment** in Actions, similar to Pages. |
 
-**Permissions:** `contents: read`, `id-token: write` (required for OIDC; harmless for access-key auth).
+**Permissions:** `contents: read`, `id-token: write` (OIDC), **`deployments: write`** (deployment record + URL on the job).
 
-**Variables / secrets:** See [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md) (bucket, region, distribution id, OIDC vs keys).
+**Variables / secrets:** See [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md) (bucket, region, distribution id, **`AWS_DEPLOYMENT_URL`**, OIDC vs keys). That doc also explains what GitHub **masks in logs** vs **repository variables** (may appear in command output).
 
 ---
 
@@ -257,12 +290,10 @@ Excluded from the Docker build context to keep the image small and avoid invalid
 ## End-to-End Flow
 
 1. **Developer pushes or opens a PR** to `main`/`master`.
-2. **Local pre-commit hook (Husky)** runs on every `git commit`: `npm run lint`. This prevents committing code that fails ESLint before it even reaches CI.  
-3. **CI job** runs: checkout → setup Node 22 → `npm ci` → lint → build.  
-   **CodeQL** runs in parallel: checkout → init CodeQL → analyze.
-4. On **pull request:** **CI** (and CodeQL) run.
-5. On **push to main/master:** **`pages_build`** builds with the correct `VITE_BASE` for GitHub Pages, uploads `dist/`; **`pages_deploy`** publishes to GitHub Pages (requires **Settings → Pages → Source: GitHub Actions**). The **CD job** builds the Docker image and pushes to `ghcr.io/<owner>/<repo>`. **`aws_deploy`** runs when **`AWS_S3_BUCKET`** is set, syncing `dist/` to S3 and optionally invalidating CloudFront.
-6. **Results:** Staging site on `https://<user>.github.io/<repo>/` (project repo) or your org/user Pages URL; container image `ghcr.io/<owner>/<repo>:latest` (and branch/SHA tags). Production static hosting on AWS when S3/CloudFront and workflow variables are configured ([AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md)).
+2. **Husky** runs `npm run lint` on every `git commit` (pre-commit hook).
+3. **CI** runs on every push/PR: checkout → Node 22 → `npm ci` → lint → build. **CodeQL** runs in parallel on the same triggers.
+4. On **PR:** only CI (+ CodeQL). On **push to `main`/`master`:** CI unlocks **`cd`**, **`pages_build`/`pages_deploy`**, and (if `AWS_S3_BUCKET` is set) **`aws_deploy`**. Staging vs production static hosting is summarized in [Dual static deployments](#dual-static-deployments).
+5. **Artifacts:** GHCR image from `cd`; Pages URL from `pages_deploy`; S3 + CloudFront from `aws_deploy` when configured—see [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md) for AWS verification.
 
 ---
 
@@ -270,14 +301,9 @@ Excluded from the Docker build context to keep the image small and avoid invalid
 
 | Component | Role |
 |-----------|------|
-| **Checkout** | Provides the repository source for every job. |
-| **Setup Node.js** | Ensures Node 22 and npm cache for install/build. |
-| **npm ci / lint / build** | Reproducible install, quality check, and production bundle. Locally, Husky runs `npm run lint` on every commit via the `pre-commit` hook. |
-| **Docker Buildx** | Builds the multi-stage image with caching. |
-| **GHCR login + metadata** | Authenticates and defines image tags/labels. |
-| **Build and push** | Produces and publishes the container image. |
-| **upload-pages-artifact + deploy-pages** | Publishes `dist/` to **GitHub Pages** after `pages_build` (push to `main`/`master`). |
-| **AWS CLI (S3 sync + CloudFront invalidation)** | Publishes `dist/` to **S3** and refreshes the CDN when `aws_deploy` runs. |
-| **Initialize CodeQL** | Prepares the CodeQL database for the chosen language. |
-| **Perform CodeQL Analysis** | Runs security/quality queries and reports results. |
-| **Nginx** | Serves the static `dist/` in the Docker image and handles SPA routing and caching. |
+| **Checkout / Setup Node.js / npm ci / lint / build** | Shared pattern for CI and deploy jobs; Husky lint on commit locally. |
+| **Docker Buildx + GHCR login + build/push** | Multi-stage image to `ghcr.io/<owner>/<repo>`. |
+| **`upload-pages-artifact` + `deploy-pages`** | Staging static site on GitHub Pages ([dual deployments](#dual-static-deployments)). |
+| **AWS CLI (S3 sync + invalidation)** | Production static assets; users hit **CloudFront**, not S3 directly. |
+| **CodeQL init + analyze** | Security / quality results in the Security tab and PR checks. |
+| **Nginx (Docker image)** | Serves `dist/` in the container with SPA routing and asset caching. |

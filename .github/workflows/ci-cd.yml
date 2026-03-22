@@ -6,7 +6,6 @@ on:
   pull_request:
     branches: [main, master]
 
-# Only one run per ref at a time (avoid overlapping deploys)
 concurrency:
   group: ci-cd-${{ github.ref }}
   cancel-in-progress: true
@@ -81,8 +80,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # --- GitHub Pages (static site from dist/) ---
-  # Repo Settings → Pages → Build and deployment → Source: GitHub Actions (required once).
   pages_build:
     name: Build GitHub Pages
     runs-on: ubuntu-latest
@@ -141,16 +138,18 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
-  # --- AWS (S3 + CloudFront) — see docs/AWS-DEPLOYMENT.md ---
-  # Set repository variable AWS_S3_BUCKET (and AWS_REGION, etc.). Use secrets for IAM keys or AWS_ROLE_ARN (OIDC).
   aws_deploy:
     name: Deploy to AWS (S3 + CloudFront)
     runs-on: ubuntu-latest
     needs: ci
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && vars.AWS_S3_BUCKET != ''
+    environment:
+      name: aws-production
+      url: ${{ vars.AWS_DEPLOYMENT_URL }}
     permissions:
       contents: read
       id-token: write
+      deployments: write
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -186,8 +185,18 @@ jobs:
           aws-region: ${{ vars.AWS_REGION || 'eu-west-1' }}
 
       - name: Sync to S3
-        run: aws s3 sync dist/ "s3://${{ vars.AWS_S3_BUCKET }}/" --delete
+        env:
+          AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET }}
+        run: aws s3 sync dist/ "s3://${AWS_S3_BUCKET}/" --delete --only-show-errors
 
       - name: Invalidate CloudFront cache
         if: vars.AWS_CLOUDFRONT_DISTRIBUTION_ID != ''
-        run: aws cloudfront create-invalidation --distribution-id "${{ vars.AWS_CLOUDFRONT_DISTRIBUTION_ID }}" --paths "/*"
+        env:
+          AWS_CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.AWS_CLOUDFRONT_DISTRIBUTION_ID }}
+        run: aws cloudfront create-invalidation --distribution-id "${AWS_CLOUDFRONT_DISTRIBUTION_ID}" --paths "/*" --no-cli-pager
+
+      - name: Deployment link (summary)
+        if: vars.AWS_DEPLOYMENT_URL != ''
+        run: |
+          echo "### AWS production" >> "$GITHUB_STEP_SUMMARY"
+          echo "Live site: [${{ vars.AWS_DEPLOYMENT_URL }}](${{ vars.AWS_DEPLOYMENT_URL }})" >> "$GITHUB_STEP_SUMMARY"

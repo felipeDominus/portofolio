@@ -1,6 +1,6 @@
 # Portfolio
 
-A React portfolio application built with **Vite**. CI/CD uses GitHub Actions: lint/build on every push and PR; on `main`/`master` pushes it deploys a **staging** build to **GitHub Pages** (subpath `VITE_BASE`), pushes a **Docker** image to **GHCR**, and—when you configure AWS—deploys **production** to **S3 + CloudFront** (`VITE_BASE=/`). See [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md).
+A React portfolio application built with **Vite**. CI/CD is **GitHub Actions**: lint/build on every push and PR; on `main`/`master` it also publishes **Docker** to **GHCR** and runs two optional static deploys—**GitHub Pages** (staging) and **AWS** (production) when configured. See [docs/CI-CD-ARCHITECTURE.md](docs/CI-CD-ARCHITECTURE.md) for the full pipeline and [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md) for AWS setup (S3, CloudFront, IAM/OIDC).
 
 ## Tech Stack
 
@@ -59,45 +59,18 @@ Then open **http://localhost** (requires binding to port 80 on the host).
 
 The image uses **Nginx** to serve `dist/` with SPA routing (`try_files $uri $uri/ /index.html`) and long-lived caching for hashed static assets.
 
-## Deployment overview
+## Deployment
 
-| Target | Role | Base path |
-|--------|------|-----------|
-| **AWS S3 + CloudFront** | Production static site (when configured) | `VITE_BASE=/` |
-| **GitHub Pages** | Free staging / preview URL | `/<repo>/` or `/` for `*.github.io` repos |
-| **GHCR Docker image** | Container runs (ECS, App Runner, local, etc.) | N/A (Nginx serves built assets) |
+- **Two static deployments:** **GitHub Pages** = staging (subpath `VITE_BASE`, e.g. `/<repo>/`); **AWS S3 + CloudFront** = production at the site root (`VITE_BASE=/`) when you set repo variables and credentials. Users reach production via **CloudFront**, not the bucket URL.
+- **Docker:** The same workflow pushes a multi-stage image to **GHCR** on every push to `main`/`master`.
 
-**AWS:** Set repository variables (e.g. `AWS_S3_BUCKET`) and secrets or OIDC per [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md). The `aws_deploy` job in [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) runs only when `AWS_S3_BUCKET` is non-empty.
-
-**Optional Firebase CLI:** [`firebase.json`](firebase.json) and [`.firebaserc`](.firebaserc) are not used by GitHub Actions for AWS. They remain for optional local Firebase emulator or manual deploys; production SPA behavior on AWS is configured in CloudFront (see AWS doc).
-
-## CI/CD Architecture
-
-Two workflows:
-
-| Workflow | Purpose |
-| -------- | ------- |
-| **CI/CD** ([`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml)) | **Lint & build** on every push/PR. On **push** to `main`/`master`: **GitHub Pages** (staging), **Docker** → **GHCR**, and **AWS** deploy when `AWS_S3_BUCKET` is set. |
-| **CodeQL** ([`.github/workflows/codeql.yml`](.github/workflows/codeql.yml)) | Security / code quality (JavaScript/TypeScript) on push/PR. |
-
-**CI job:** Checkout → Setup Node.js 22 → `npm ci` → Lint → Build.
-
-**CD job** (push to `main`/`master` only): Checkout → Docker Buildx → GHCR login → metadata tags → build and push `ghcr.io/<owner>/<repo>`.
-
-**GitHub Pages** (push to `main`/`master` only): After CI passes, `pages_build` sets `VITE_BASE` for project sites (`/<repo>/`) or `/` for `*.github.io` repos, uploads `dist/`, then `pages_deploy` publishes the site.
-
-**AWS deploy** (push to `main`/`master`, optional): `aws_deploy` builds with `VITE_BASE=/`, syncs `dist/` to S3, optionally invalidates CloudFront.
-
-**CodeQL:** Checkout → Initialize CodeQL → Analyze (results in **Security** tab and PR checks).
-
-**Full documentation:** [docs/CI-CD-ARCHITECTURE.md](docs/CI-CD-ARCHITECTURE.md) — jobs, Docker stages, Nginx, and end-to-end flow.
+**Docs:** [docs/CI-CD-ARCHITECTURE.md](docs/CI-CD-ARCHITECTURE.md) (workflows, jobs, `pages_build` / `pages_deploy` / `aws_deploy`, Docker, Nginx). [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md) (bucket, CloudFront OAC, default root object, SPA errors, IAM or OIDC).
 
 ### GitHub setup
 
-1. Create a repository and push this project.
-2. Default branch: `main` or `master`.
-3. **Enable GitHub Pages from Actions:** Repository **Settings** → **Pages** → **Build and deployment** → **Source:** **GitHub Actions** (not “Deploy from a branch”). Without this, the `pages_deploy` job cannot publish.
-4. On push to `main`/`master`, the workflow publishes the **staging** site to Pages and a **container image** to GHCR. For **AWS production**, add variables and secrets per [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md).
+1. Push this repo; default branch **`main`** or **`master`**.
+2. **Pages:** **Settings → Pages → Build and deployment → Source: GitHub Actions** (required for `pages_deploy`).
+3. **AWS (optional):** Set `AWS_S3_BUCKET` and follow [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md) for secrets, region, and CloudFront distribution id. Set **`AWS_DEPLOYMENT_URL`** to your live site URL (e.g. `https://dxxxx.cloudfront.net/`) so the **`aws_deploy`** job shows a **View deployment** link in Actions.
 
 ### Run the published image
 

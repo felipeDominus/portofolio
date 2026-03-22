@@ -1,6 +1,6 @@
-# Content migration spec (UI → Firestore + API)
+# Content migration spec (UI → API + persistence)
 
-This document inventories the portfolio UI’s **currently-hardcoded content** and defines what moves to Firestore (and what stays static), plus the **admin UI** plan for editing and previewing scheduled content.
+This document inventories the portfolio UI’s **currently-hardcoded content** and defines what moves to **backend/API storage** (and what stays static), plus the **admin UI** plan for editing and previewing scheduled content.
 
 > Scope note: UI layout/styling stays in code. Only “content” (copy + datasets) moves.
 
@@ -67,9 +67,9 @@ This document inventories the portfolio UI’s **currently-hardcoded content** a
 
 ---
 
-## 1b) What moves to Firestore vs remains static
+## 1b) What moves to the API vs remains static
 
-### Move to Firestore (editable content)
+### Move to backend storage (editable content)
 
 - **Global site copy + navigation** (single fetch)
   - nav items (`NAV_ITEMS`)
@@ -89,11 +89,11 @@ This document inventories the portfolio UI’s **currently-hardcoded content** a
 
 - **Skill logos** (`src/data/skillLogosData.json`)
   - Rationale: large SVG payloads; rarely change; simplest to ship with the UI bundle.
-  - Optional future move: `assets/skillLogos` document in Firestore if you want logos configurable.
+  - Optional future move: `assets/skillLogos` via the API if you want logos configurable.
 - **Layout/styling/structure**
   - React components, CSS, and non-content UI strings such as ARIA labels that are not “site content” (you can still move them later, but it complicates i18n/accessibility testing).
 - **Avatar image**
-  - Keep `public/profile.png` as a static asset; store only its path/URL in Firestore if needed.
+  - Keep `public/profile.png` as a static asset; store only its path/URL in backend storage if needed.
 
 ---
 
@@ -101,16 +101,16 @@ This document inventories the portfolio UI’s **currently-hardcoded content** a
 
 ### Auth model
 
-- **Provider**: Firebase Auth (email/password or OAuth; whichever you enable)
-- **Admin authorization**: Firebase custom claim `admin=true`
+- **Provider**: Your chosen identity stack (e.g. OAuth2/OIDC with your auth provider, or JWT issued by your API).
+- **Admin authorization**: A server-verified **admin** role or claim (e.g. `admin=true` in a signed JWT, or membership checked server-side).
 - **Client behavior**
-  - User signs in → client obtains Firebase ID token
-  - Client calls API with `Authorization: Bearer <idToken>`
-  - API validates token and checks claim for admin endpoints
+  - User signs in → client obtains a **session token** (e.g. JWT or opaque token per your design)
+  - Client calls API with `Authorization: Bearer <token>`
+  - API validates the token and enforces admin on protected routes
 
-Operational note (claims):
+Operational note (claims / roles):
 
-- If you grant `admin=true` after a user already signed in, the user must **refresh** their ID token (sign out/in, or `getIdToken(true)`) before the claim appears client-side.
+- If you grant or change **admin** after a user already signed in, the client may need a **fresh token** (re-auth or refresh flow) before the UI reflects the new role.
 
 ### Route gating
 
@@ -135,12 +135,12 @@ Recommended admin route map:
 How to check admin authorization (client):
 
 - Primary: call an admin endpoint (e.g. `GET /api/v1/admin/site-config`) and treat `403` as “not admin”.
-- Secondary (optional): decode the Firebase ID token and check `admin` claim for faster UI gating (still rely on server enforcement).
+- Secondary (optional): decode the JWT (if you use JWTs) and check an `admin` claim for faster UI gating (still rely on server enforcement).
 
 ### Admin screens (minimum viable)
 
 - **Login**
-  - Sign in (Firebase Auth)
+  - Sign in (your auth provider)
   - Show current user + whether admin claim is present
 
 - **Dashboard**
