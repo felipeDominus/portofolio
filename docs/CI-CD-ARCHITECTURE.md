@@ -111,7 +111,7 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-  subgraph builder["Stage: builder (node:22-alpine)"]
+  subgraph builder["Stage: builder (node:24-alpine)"]
     P[package.json]
     N[npm ci]
     S[Copy source]
@@ -164,7 +164,7 @@ Runs on every push and every PR. Must pass before the **cd**, **pages_build**, a
 | Step | Action | Purpose |
 |------|--------|---------|
 | **Checkout** | `actions/checkout@v5` | Clone the repository into the runner. |
-| **Setup Node.js** | `actions/setup-node@v5` | Install Node.js **22** and enable `npm` cache. |
+| **Setup Node.js** | `actions/setup-node@v5` | Install Node.js **24** and enable `npm` cache. |
 | **Install dependencies** | `npm ci` | Install exact versions from `package-lock.json` (reproducible). |
 | **Lint** | `npm run lint` | Run ESLint; fails the job on errors. |
 | **Build** | `npm run build` | Run Vite build with default `base` (typically `/` in CI unless env overrides). |
@@ -176,10 +176,10 @@ Runs only on **push** to `main` or `master` (not on PRs). Depends on `ci` passin
 | Step | Action | Purpose |
 |------|--------|---------|
 | **Checkout** | `actions/checkout@v5` | Fresh clone for the Docker build context. |
-| **Set up Docker Buildx** | `docker/setup-buildx-action@v3` | Enable Buildx for multi-stage and caching. |
-| **Log in to Container Registry** | `docker/login-action@v3` | Authenticate to GitHub Container Registry (`ghcr.io`) with `GITHUB_TOKEN`. |
-| **Extract metadata for Docker** | `docker/metadata-action@v5` | Generate image tags and labels (branch, SHA, `latest` on main/master). |
-| **Build and push Docker image** | `docker/build-push-action@v6` | Build the Dockerfile and push to `ghcr.io/<owner>/<repo>`. Uses GHA cache. |
+| **Set up Docker Buildx** | `docker/setup-buildx-action@v4` | Enable Buildx for multi-stage and caching. |
+| **Log in to Container Registry** | `docker/login-action@v4` | Authenticate to GitHub Container Registry (`ghcr.io`) with `GITHUB_TOKEN`. |
+| **Extract metadata for Docker** | `docker/metadata-action@v6` | Generate image tags and labels (branch, SHA, `latest` on main/master). |
+| **Build and push Docker image** | `docker/build-push-action@v7` | Build the Dockerfile and push to `ghcr.io/<owner>/<repo>`. Uses GHA cache. |
 
 **Output:** Image available as e.g. `ghcr.io/<owner>/<repo>:latest`, branch tag, SHA tag.
 
@@ -192,7 +192,7 @@ Runs only on **push** to `main` or `master` (not on PRs). **`pages_build`** depe
 | Step | Action | Purpose |
 |------|--------|---------|
 | **Checkout** | `actions/checkout@v5` | Clone the repository. |
-| **Setup Node.js** | `actions/setup-node@v5` | Node **22** and npm cache. |
+| **Setup Node.js** | `actions/setup-node@v5` | Node **24** and npm cache. |
 | **Install dependencies** | `npm ci` | Reproducible install from `package-lock.json`. |
 | **Set Vite base for GitHub Pages** | Shell step with `GITHUB_OUTPUT` | If the repo name ends with **`.github.io`**, sets **`VITE_BASE=/`** (user/org site); otherwise **`VITE_BASE=/<repo>/`** (project site under `/<repo>/`). |
 | **Build** | `npm run build` with `NODE_ENV=production` and **`VITE_BASE`** from the step above | Staging bundle for the Pages URL path. |
@@ -215,7 +215,7 @@ Runs only on **push** to `main` or `master` when repository variable **`AWS_S3_B
 | Step | Action | Purpose |
 |------|--------|---------|
 | **Checkout** | `actions/checkout@v5` | Clone the repo. |
-| **Setup Node.js** | `actions/setup-node@v5` | Node 22 + npm cache. |
+| **Setup Node.js** | `actions/setup-node@v5` | Node 24 + npm cache. |
 | **Install dependencies** | `npm ci` | Same as CI. |
 | **Build** | `npm run build` with `NODE_ENV=production` and **`VITE_BASE=/`** | Production bundle for root-hosted domain. |
 | **Configure AWS credentials** | `aws-actions/configure-aws-credentials@v4` | **OIDC** when `AWS_USE_OIDC` is `true` and secret `AWS_ROLE_ARN` is set; otherwise IAM user keys from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`. |
@@ -249,7 +249,7 @@ Runs on every push and every PR, independent of the CI/CD workflow. Used for sec
 
 | Stage | Base image | Purpose |
 |-------|------------|---------|
-| **builder** | `node:22-alpine` | Install deps and run `npm run build` to produce `dist/`. |
+| **builder** | `node:24-alpine` | Install deps and run `npm run build` to produce `dist/`. |
 | **runner** | `nginx:alpine` | Serve the built static files with Nginx. |
 
 **Flow:**
@@ -291,7 +291,7 @@ Excluded from the Docker build context to keep the image small and avoid invalid
 
 1. **Developer pushes or opens a PR** to `main`/`master`.
 2. **Husky** runs `npm run lint` on every `git commit` (pre-commit hook).
-3. **CI** runs on every push/PR: checkout → Node 22 → `npm ci` → lint → build. **CodeQL** runs in parallel on the same triggers.
+3. **CI** runs on every push/PR: checkout → Node 24 → `npm ci` → lint → build. **CodeQL** runs in parallel on the same triggers.
 4. On **PR:** only CI (+ CodeQL). On **push to `main`/`master`:** CI unlocks **`cd`**, **`pages_build`/`pages_deploy`**, and (if `AWS_S3_BUCKET` is set) **`aws_deploy`**. Staging vs production static hosting is summarized in [Dual static deployments](#dual-static-deployments).
 5. **Artifacts:** GHCR image from `cd`; Pages URL from `pages_deploy`; S3 + CloudFront from `aws_deploy` when configured—see [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md) for AWS verification.
 
