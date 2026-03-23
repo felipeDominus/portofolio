@@ -1,4 +1,15 @@
-import { Hero, Navbar, JobCard, ProjectCard, Contact, Section, SkillBadge, BlogIndex, CaseStudiesSection } from '@/components'
+import AdminApiPanel from '@/components/admin/AdminApiPanel'
+import {
+  Hero,
+  Navbar,
+  JobCard,
+  ProjectCard,
+  Contact,
+  Section,
+  SkillBadge,
+  BlogIndex,
+  CaseStudiesSection,
+} from '@/components'
 import {
   JOBS,
   CONTRIBUTIONS,
@@ -19,6 +30,7 @@ function App() {
         Skip to main content
       </a>
       <main id="main-content" className="portfolio">
+        <AdminApiPanel />
         <Navbar />
         <Hero />
 

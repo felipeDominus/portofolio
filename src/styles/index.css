@@ -1069,3 +1069,123 @@ body {
     padding: 1.75rem 0;
   }
 }
+
+/* Cognito admin API tools (hidden until VITE_COGNITO_* env is set) */
+.admin-api-panel-wrap {
+  position: fixed;
+  bottom: 1rem;
+  right: 1rem;
+  z-index: 150;
+  max-width: min(22rem, calc(100vw - 2rem));
+  font-size: 0.875rem;
+}
+
+.admin-api-toggle {
+  float: right;
+  padding: 0.4rem 0.75rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--bg-elevated);
+  background: var(--text-heading);
+  border: 1px solid var(--text-heading);
+  border-radius: var(--radius);
+  cursor: pointer;
+  box-shadow: var(--shadow);
+}
+
+.admin-api-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.admin-api-panel {
+  clear: both;
+  margin-top: 0.5rem;
+  padding: 1rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+
+.admin-api-hint {
+  margin: 0 0 0.75rem;
+  color: var(--text);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.admin-api-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.admin-api-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-weight: 600;
+  color: var(--text-heading);
+  font-size: 0.8125rem;
+}
+
+.admin-api-input {
+  padding: 0.45rem 0.5rem;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.admin-api-btn {
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--bg-elevated);
+  background: var(--accent);
+  border: none;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.admin-api-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.admin-api-btn-secondary {
+  background: var(--secondary);
+}
+
+.admin-api-btn-text {
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+  color: var(--accent);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.admin-api-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.admin-api-pre {
+  margin: 0.5rem 0 0;
+  padding: 0.5rem;
+  font-size: 0.75rem;
+  background: var(--bg);
+  border-radius: var(--radius);
+  overflow: auto;
+  max-height: 8rem;
+}
+
+.admin-api-error {
+  margin: 0.5rem 0 0;
+  color: #b91c1c;
+  font-size: 0.8125rem;
+}
