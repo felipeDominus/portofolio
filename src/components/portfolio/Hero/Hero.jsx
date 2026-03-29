@@ -19,7 +19,7 @@ function Hero() {
         <p className="hero-badge">Fintech · Secure Systems · AI Automation</p>
         <h1>Felipe Silva de Mello</h1>
         <p className="hero-location">
-          Swords, Dublin, Ireland · Brazilian · Irish
+          Dublin, Ireland · Brazilian · Irish
         </p>
         <p className="hero-summary">
           Senior software engineer in European banking, helping regulated
