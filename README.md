@@ -61,7 +61,8 @@ The image uses **Nginx** to serve `dist/` with SPA routing (`try_files $uri $uri
 
 ## Deployment
 
-- **Two static deployments:** **GitHub Pages** = staging (subpath `VITE_BASE`, e.g. `/<repo>/`); **AWS S3 + CloudFront** = production at the site root (`VITE_BASE=/`) when you set repo variables and credentials. Users reach production via **CloudFront**, not the bucket URL.
+- **Production:** **`https://fsdm.tech/`** — **Route 53** (DNS alias to **CloudFront**) → **CloudFront** (TLS via **ACM** in `us-east-1`) → **private S3** (content published by **`aws_deploy`**). Staging remains **GitHub Pages** (subpath `VITE_BASE`, e.g. `/<repo>/`).
+- **Two static deployments:** **GitHub Pages** = staging; **AWS S3 + CloudFront** = production at the site root (`VITE_BASE=/`) when you set repo variables and credentials. Details: [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md).
 - **Docker:** The same workflow pushes a multi-stage image to **GHCR** on every push to `main`/`master`.
 
 **Docs:** [docs/CI-CD-ARCHITECTURE.md](docs/CI-CD-ARCHITECTURE.md) (workflows, jobs, `pages_build` / `pages_deploy` / `aws_deploy`, Docker, Nginx). [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md) (bucket, CloudFront OAC, default root object, SPA errors, IAM or OIDC).
@@ -70,7 +71,7 @@ The image uses **Nginx** to serve `dist/` with SPA routing (`try_files $uri $uri
 
 1. Push this repo; default branch **`main`** or **`master`**.
 2. **Pages:** **Settings → Pages → Build and deployment → Source: GitHub Actions** (required for `pages_deploy`).
-3. **AWS (optional):** Set `AWS_S3_BUCKET` and follow [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md) for secrets, region, and CloudFront distribution id. Set **`AWS_DEPLOYMENT_URL`** to your live site URL (e.g. `https://dxxxx.cloudfront.net/`) so the **`aws_deploy`** job shows a **View deployment** link in Actions.
+3. **AWS (optional):** Set `AWS_S3_BUCKET` and follow [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md) for secrets, region, CloudFront distribution id, and Route 53. Set **`AWS_DEPLOYMENT_URL`** to **`https://fsdm.tech/`** so the **`aws_deploy`** job shows a **View deployment** link in Actions (use the CloudFront domain URL only while DNS is not ready).
 
 ### Run the published image
 

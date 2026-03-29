@@ -30,16 +30,18 @@ Two separate static publishes run from the same workflow on **push** to `main` o
 ```mermaid
 flowchart LR
   U1[Users] --> PagesURL[GitHubPages_staging]
-  U2[Users] --> CF[CloudFront]
+  U2[Users] --> R53[Route53_fsdm.tech]
+  R53 --> CF[CloudFront]
   CF --> S3Priv[S3_private_OAC]
 ```
 
-CI uploads build output only on **`main`/`master` pushes** (not on pull requests): `pages_build` / `pages_deploy` publish to Pages; `aws_deploy` syncs to S3 when the bucket variable is set. End users reach production **through CloudFront**, not by browsing the S3 bucket directly.
+CI uploads build output only on **`main`/`master` pushes** (not on pull requests): `pages_build` / `pages_deploy` publish to Pages; `aws_deploy` syncs to S3 when the bucket variable is set. End users reach production at **`https://fsdm.tech/`** via **Route 53** (DNS **alias** to CloudFront) → **CloudFront** (TLS via ACM in `us-east-1`) → **S3**; they do not browse the bucket directly.
 
 ### Production AWS stack (summary)
 
+- **Route 53:** Public hosted zone for **`fsdm.tech`**; **A**/**AAAA** **alias** records point the apex (and **`www`** if used) at the **CloudFront distribution**; domain registration uses the same four **`awsdns-*`** nameservers as the zone (see [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md)).
 - **S3:** Private bucket; **CloudFront** with **Origin Access Control (OAC)** and a bucket policy that allows only CloudFront to read objects.
-- **CloudFront:** **Default root object** `index.html` so `/` resolves after deploy; **custom error responses** map 403/404 to `index.html` with 200 for SPA deep links (see [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md)).
+- **CloudFront:** **Default root object** `index.html` so `/` resolves after deploy; **custom error responses** map 403/404 to `index.html` with 200 for SPA deep links; **alternate domain names** and **ACM** certificate in **`us-east-1`** for **`fsdm.tech`** (see [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md)).
 - **Deploy identity:** IAM user with access keys, or **OIDC → IAM role**, with a least-privilege policy (S3 sync + invalidation only)—policy JSON lives in that doc, not duplicated here.
 
 ### Architecture diagram (Mermaid)
@@ -94,7 +96,7 @@ flowchart TB
     W5[configure-aws-credentials]
     W6[s3 sync + optional CloudFront invalidation]
     W1 --> W2 --> W3 --> W4 --> W5 --> W6
-    W6 --> S3CF[S3 + CloudFront]
+    W6 --> S3CF[S3 and CloudFront cache]
   end
 
   subgraph codeql_job["CodeQL workflow: Analyze"]
@@ -210,7 +212,7 @@ Runs only on **push** to `main` or `master` (not on PRs). **`pages_build`** depe
 
 ### Job 4: aws_deploy — AWS S3 + CloudFront (optional production)
 
-Runs only on **push** to `main` or `master` when repository variable **`AWS_S3_BUCKET`** is non-empty. Depends on `ci` passing. **Traffic is served via CloudFront** (TLS, caching, SPA behavior); the bucket stays private behind **OAC**. Default root object and custom error responses for the SPA are set on the distribution—see [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md). Full IAM/OIDC setup: same doc.
+Runs only on **push** to `main` or `master` when repository variable **`AWS_S3_BUCKET`** is non-empty. Depends on `ci` passing. The job **only** uploads artifacts to **S3** and (when configured) invalidates **CloudFront**; it does not edit **Route 53**. Visitors open **`https://fsdm.tech/`** (or another hostname you configured): **DNS** resolves to **CloudFront**, which serves the same distribution this job updates. **TLS**, caching, and SPA **custom error responses** are on the distribution; the bucket stays private behind **OAC**—see [AWS-DEPLOYMENT.md](./AWS-DEPLOYMENT.md). Full IAM/OIDC setup: same doc.
 
 | Step | Action | Purpose |
 |------|--------|---------|

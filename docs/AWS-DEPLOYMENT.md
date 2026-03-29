@@ -13,6 +13,11 @@ This guide walks through **everything** you need to host this Vite SPA on AWS an
 - **Workflow logs:** GitHub **redacts secret values** in Actions output. **Repository variables** (bucket name, distribution ID, region) are **not** automatically redacted and can appear in command lines in logs—restrict who can view **Actions** and **Environments** for this repository. Prefer **OIDC (Option B)** over long-lived IAM access keys.
 - This file describes **patterns**; keep the actual policy JSON and trust policy in **your** AWS account and in **GitHub Secrets**, not in the git history of a public fork.
 
+### Regions in this doc (disclosure vs security)
+
+- **S3 and IAM API region:** Where you create the **bucket** and where GitHub Actions calls **S3/CloudFront APIs** is **not** a password. Knowing a region only narrows which AWS location might hold your objects; it does **not** grant access. Many teams still **avoid naming a specific region** in public READMEs so the docs stay generic—set repository variable **`AWS_REGION`** to the **same** region as your bucket (see [`.github/workflows/ci-cd.yml`](../.github/workflows/ci-cd.yml) for behavior when it is unset).
+- **ACM + CloudFront TLS:** AWS **requires** public certificates used by **CloudFront** to live in **ACM `us-east-1` (N. Virginia)**. That is a **platform rule**, not “where your site data is stored,” and is widely documented by AWS.
+
 ---
 
 ## Terminology (AWS vs “service account”)
@@ -30,19 +35,40 @@ This repo’s workflow ([`.github/workflows/ci-cd.yml`](../.github/workflows/ci-
 ## Prerequisites
 
 - **AWS account** you can administer (IAM, S3, CloudFront, ACM).
-- **Region** for S3 and IAM API calls (e.g. `eu-west-1`). The S3 bucket lives in that region; **CloudFront is global**.
+- **Region** for S3 and IAM API calls: choose any AWS Region for the bucket and set **`AWS_REGION`** in GitHub to **match** that bucket. **CloudFront is global** (edge); the **origin bucket** stays in the region you picked.
 - **GitHub repo** where Actions run (same repo as this code).
-- **Optional custom domain:** DNS control; **ACM public certificate in `us-east-1`** is required for CloudFront custom hostnames (ACM for CloudFront must be in **us-east-1**).
+- **Custom domain (this project):** **Route 53** hosts DNS for **`fsdm.tech`**; **ACM public certificate in `us-east-1`** is required for CloudFront alternate domain names (ACM for CloudFront must always be in **us-east-1**).
 
-Throughout this doc, examples use **placeholder** names only: bucket `your-bucket`, account id `111111111111` (replace with your 12-digit ID), CloudFront id `E123456789ABC`, GitHub `YOUR_GITHUB_ORG` / `YOUR_REPO`. They are not real resources.
+Throughout this doc, **bucket names**, **account IDs**, and **CloudFront distribution IDs** stay as **placeholders** in examples (`your-bucket`, `111111111111`, `E123456789ABC`). The **public hostname** **`fsdm.tech`** is documented as this repo’s production site; forks should replace it with their own domain where relevant.
 
 ---
 
 ## Architecture (production)
 
+### Production architecture (this project)
+
+| Layer | Role |
+|--------|------|
+| **Public URL** | **`https://fsdm.tech/`** — production SPA (set GitHub variable **`AWS_DEPLOYMENT_URL`** to this URL so Actions shows the correct deployment link). Add **`https://www.fsdm.tech/`** in Cognito and DNS only if you use **`www`** on the certificate and in Route 53. |
+| **DNS** | **Route 53** — public **hosted zone** for **`fsdm.tech`**. Domain registration is in **Route 53**; the **four** delegated nameservers (`ns-*.awsdns-*`) on the registered domain must match the **NS** record set in that hosted zone. |
+| **TLS** | **ACM** — public certificate in **`us-east-1`** only, attached to the CloudFront distribution; **alternate domain names (CNAMEs)** on the distribution must exactly match names on the certificate. |
+| **CDN + HTTPS** | **CloudFront** — viewers use HTTPS; **Origin Access Control (OAC)** reads objects from S3. |
+| **Origin** | **S3** — private bucket; **`aws_deploy`** syncs `dist/` here; browsers never talk to S3 directly. |
+| **CI/CD** | **GitHub Actions** — on push to `main`/`master`, job **`aws_deploy`** builds with **`VITE_BASE=/`**, runs **`aws s3 sync`**, and optionally **`cloudfront create-invalidation`**. |
+
+**End-to-end traffic (visitors):** browser → **DNS lookup** (`fsdm.tech` → Route 53) → **alias** targets **CloudFront** → **TLS** (ACM) → **CloudFront** fetches from **S3** via OAC.
+
 ```mermaid
-flowchart LR
-  subgraph gh [GitHub Actions]
+flowchart TB
+  subgraph visitors [Visitors]
+    users[Browser]
+  end
+  subgraph r53 [Route 53]
+    hz[Public hosted zone fsdm.tech]
+    alias[Alias A and AAAA to CloudFront]
+    hz --> alias
+  end
+  subgraph gh [GitHub Actions aws_deploy]
     build[npm run build VITE_BASE=/]
     creds[configure-aws-credentials]
     sync[s3 sync dist]
@@ -51,15 +77,18 @@ flowchart LR
   end
   subgraph aws [AWS]
     s3[S3 private bucket]
-    cf[CloudFront OAC]
+    cf[CloudFront plus ACM TLS plus OAC]
     s3 --> cf
   end
+  users --> hz
+  alias --> cf
+  cf --> s3
   sync --> s3
-  users[Users] --> cf
+  inv --> cf
 ```
 
 - **S3:** Stores `dist/`; **block public access** on; no public ACLs.
-- **CloudFront:** HTTPS and caching; **Origin Access Control (OAC)** so only CloudFront reads the bucket (not legacy OAI).
+- **CloudFront:** HTTPS and caching; **OAC** so only CloudFront reads the bucket (not legacy OAI).
 
 **SPA routing:** Configure **custom error responses** so **403** and **404** return `/index.html` with **200** (see [Custom error responses (SPA)](#custom-error-responses-spa)), or use a CloudFront Function.
 
@@ -70,13 +99,16 @@ flowchart LR
 Do these in order the first time:
 
 1. [Find your AWS account ID](#find-your-aws-account-id) (you need it for ARNs).
-2. [Create S3 bucket](#1-s3-bucket) and note **bucket name** and **region**.
-3. [Create CloudFront distribution + OAC](#2-cloudfront-origin-access-oac) and [apply bucket policy](#2-cloudfront-origin-access-oac); note **distribution ID**.
-4. [SPA custom error responses](#custom-error-responses-spa) on the distribution.
-5. [Optional: ACM + custom domain](#4-acm-certificate-custom-domain-only) in `us-east-1`.
-6. Choose **one** deployment identity: [Option A (IAM user + keys)](#option-a-iam-user-and-access-keys) *or* [Option B (OIDC)](#option-b-github-oidc-recommended).
-7. [Configure GitHub](#github-repository-configuration) (secrets + variables).
-8. Push to `main` or `master` and confirm the **`aws_deploy`** job succeeds.
+2. [Route 53 hosted zone and registrar nameservers](#route-53-custom-domain) — create the public zone for **`fsdm.tech`** (if needed) and ensure the domain uses the zone’s **four** `awsdns-*` nameservers.
+3. [Create S3 bucket](#1-s3-bucket) and note **bucket name** and **region**.
+4. [Create CloudFront distribution + OAC](#2-cloudfront-origin-access-oac) and [apply bucket policy](#2-cloudfront-origin-access-oac); note **distribution ID**.
+5. [SPA custom error responses](#custom-error-responses-spa) on the distribution.
+6. [ACM certificate in us-east-1](#3-acm-certificate-custom-domain) — request for **`fsdm.tech`** (and **`www.fsdm.tech`** if needed); **DNS validation** records in the same hosted zone; wait until **Issued**.
+7. Edit CloudFront → **Alternate domain name (CNAME)** → add **`fsdm.tech`** (and **`www.fsdm.tech`** if on the cert) → **Custom SSL certificate** → select the ACM cert → wait until **Deployed**.
+8. [Route 53 alias records](#route-53-custom-domain) — **A** (and optional **AAAA**) **alias** from apex (**`fsdm.tech`**) and from **`www`** if used → this **CloudFront distribution**.
+9. Choose **one** deployment identity: [Option A (IAM user + keys)](#option-a-iam-user-and-access-keys) *or* [Option B (OIDC)](#option-b-github-oidc-recommended).
+10. [Configure GitHub](#github-repository-configuration) (secrets + variables); set **`AWS_DEPLOYMENT_URL`** to **`https://fsdm.tech/`** for this project.
+11. Push to `main` or `master` and confirm the **`aws_deploy`** job succeeds.
 
 ---
 
@@ -95,7 +127,7 @@ You will use this in IAM ARNs (e.g. `arn:aws:iam::<your-account-id>:role/<role-n
 
 1. Open **S3** → **Create bucket**.
 2. **Bucket name:** globally unique (e.g. `your-org-portfolio-prod`).
-3. **Region:** e.g. `eu-west-1` (match what you will set as `AWS_REGION` in GitHub).
+3. **Region:** pick the AWS Region where you want the bucket; use the **same** value for **`AWS_REGION`** in GitHub.
 4. **Block Public Access:** keep **all** settings **on**.
 5. **Versioning:** optional.
 6. Create the bucket.
@@ -121,13 +153,44 @@ In the distribution → **Error pages** (or **General** → **Custom error respo
 
 S3 + OAC often returns **403** for missing objects; mapping **403** avoids broken client-side routes on refresh.
 
-### 3. ACM certificate (custom domain only)
+### 3. ACM certificate (custom domain)
 
 1. **ACM** in region **`us-east-1`** only → **Request** public certificate → **DNS validation**.
-2. Add the CNAME records at your DNS provider that ACM shows.
-3. After **Issued**, edit the CloudFront distribution → **Alternate domain name (CNAME)** → add e.g. `www.example.com`.
-4. **Custom SSL certificate:** select the ACM certificate from `us-east-1`.
-5. Point DNS (CNAME) for `www` to the CloudFront **domain name** (`dxxxx.cloudfront.net`).
+2. Add **fully qualified domain names** that match what users will type and what you will add on CloudFront—for this project typically **`fsdm.tech`** and, if you use it, **`www.fsdm.tech`**. (A wildcard `*.fsdm.tech` does **not** cover the bare apex.)
+3. In **Route 53**, create the ACM **validation CNAME** records (use **Create records in Route 53** from the ACM console when available). Wait until certificate status is **Issued**.
+4. Edit the CloudFront distribution → **Alternate domain name (CNAME)** → add **`fsdm.tech`** (and **`www.fsdm.tech`** if on the certificate).
+5. **Custom SSL certificate:** select the ACM certificate from **`us-east-1`** → save → wait until the distribution is **Deployed**.
+6. Point **production DNS** at CloudFront using [Route 53 alias records](#route-53-custom-domain) (preferred for apex); do not rely on a bare **CNAME** at the zone apex.
+
+Forks and other domains: replace **`fsdm.tech`** / **`www.fsdm.tech`** with your own hostnames everywhere above.
+
+---
+
+## Route 53 (custom domain)
+
+Use this section with **Route 53** as DNS for **`fsdm.tech`** (domain registered in **Route 53** or transferred in; nameservers delegated to the hosted zone).
+
+### Hosted zone and nameserver delegation
+
+1. **Route 53** → **Hosted zones** → **Create hosted zone** → **Public hosted zone** → Domain name **`fsdm.tech`** (if it does not already exist).
+2. Open the zone → copy the **NS** record values (four names like `ns-xxxx.awsdns-…`).
+3. **Route 53** → **Registered domains** → **`fsdm.tech`** → **Add or edit name servers** → paste the **same four** nameservers as in the hosted zone. They must match exactly, or public DNS will not use your zone (and ACM validation and alias records will not work).
+4. Confirm delegation from your machine: `dig NS fsdm.tech +short @8.8.8.8` should return the four **`awsdns`** hosts (resolver cache can lag; use `@8.8.8.8` or `@1.1.1.1` to verify).
+
+### ACM validation records
+
+- While the certificate is **Pending validation**, ACM shows **CNAME** names (usually under `_` labels) and targets ending in **`acm-validations.aws.`**. Create those records **in this hosted zone** (ACM can create them for you). They are separate from the **alias** records below.
+
+### Alias records to CloudFront (production traffic)
+
+After CloudFront has **alternate domain names** and a **Deployed** distribution:
+
+1. **Create record** in zone **`fsdm.tech`**.
+2. **Apex** (`fsdm.tech`): leave **Record name** blank; **Record type** **A**; enable **Alias**; **Route traffic to** → **Alias to CloudFront distribution** → choose your distribution.
+3. Optionally repeat with **AAAA** for IPv6.
+4. If you use **`www`**: create **A** (or **AAAA**) **alias** to the **same** distribution, or a **CNAME** **`www`** → the distribution domain name **`dxxxx.cloudfront.net`** (only if **`www.fsdm.tech`** is on the certificate and on CloudFront).
+
+Alias to CloudFront is the right pattern for the **zone apex**; a **CNAME** at apex is not allowed in plain DNS.
 
 ---
 
@@ -291,9 +354,9 @@ Secrets are **encrypted**; workflow `if:` conditions **cannot** test whether a s
 | Variable | Required | Example | Purpose |
 |----------|----------|---------|---------|
 | `AWS_S3_BUCKET` | **Yes** (to enable deploy) | `your-bucket` | Non-empty value turns on the `aws_deploy` job |
-| `AWS_REGION` | Recommended | `eu-west-1` | Region for AWS API calls (defaults to `eu-west-1` in workflow if unset) |
+| `AWS_REGION` | Recommended | Code for the AWS Region where the S3 bucket lives | Region for AWS API calls in **`aws_deploy`**; must match the bucket. If unset, the workflow uses a **default** defined in [`.github/workflows/ci-cd.yml`](../.github/workflows/ci-cd.yml)—set the variable explicitly so you do not rely on that default. |
 | `AWS_CLOUDFRONT_DISTRIBUTION_ID` | Optional | *(id from CloudFront console)* | If set, workflow runs `create-invalidation` for `/*` |
-| `AWS_DEPLOYMENT_URL` | Recommended | `https://dxxxx.cloudfront.net/` | **HTTPS** URL of the live site (CloudFront domain or custom domain). When set, the **`aws_deploy`** job shows a **View deployment** link in Actions (same idea as GitHub Pages). Use your distribution’s domain from the CloudFront console. |
+| `AWS_DEPLOYMENT_URL` | Recommended | `https://fsdm.tech/` | **HTTPS** URL of the live site. For this project use the **custom domain** (trailing slash matches Cognito callback URL style in the API deploy checklist). You can use the **`dxxxx.cloudfront.net`** URL until DNS is ready. When set, the **`aws_deploy`** job shows a **View deployment** link in Actions (same idea as GitHub Pages). |
 | `AWS_USE_OIDC` | For Option B | `true` | When exactly `true`, workflow uses `AWS_ROLE_ARN` (OIDC). Otherwise it expects access keys |
 
 ### Workflow permissions (OIDC)
@@ -320,7 +383,7 @@ permissions:
 1. Commit and push to **`main`** or **`master`** (must match your trust policy if using OIDC).
 2. Open **Actions** → latest workflow run → **`Deploy to AWS (S3 + CloudFront)`** job.
 3. Confirm **Configure AWS credentials**, **Sync to S3**, and (if configured) **Invalidate CloudFront** succeed.
-4. Open the **CloudFront domain name** or your **custom domain** in a browser; test a client-side route and refresh (SPA).
+4. Open **`https://fsdm.tech/`** (or the CloudFront domain while testing); test a client-side route and refresh (SPA).
 
 ---
 
@@ -341,19 +404,19 @@ jobs:
         if: vars.AWS_USE_OIDC == 'true'
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'eu-west-1' }}
+          aws-region: ${{ vars.AWS_REGION }}
       - uses: aws-actions/configure-aws-credentials@v4
         if: vars.AWS_USE_OIDC != 'true'
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ vars.AWS_REGION || 'eu-west-1' }}
+          aws-region: ${{ vars.AWS_REGION }}
       - run: aws s3 sync dist/ "s3://${AWS_S3_BUCKET}/" --delete --only-show-errors
         env:
           AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET }}
 ```
 
-Exact steps match the repo; the snippet above may omit some `if:` / step names. Credentials always use **`secrets.*`** (masked in logs); see [Security and this public document](#security-and-this-public-document).
+Exact steps match the repo; the snippet above may omit some `if:` / step names. The real **`configure-aws-credentials`** steps pass **`aws-region`** from **`vars.AWS_REGION`** with a **fallback** when the variable is unset—see [`.github/workflows/ci-cd.yml`](../.github/workflows/ci-cd.yml). Set **`AWS_REGION`** explicitly so production does not rely on that default. Credentials always use **`secrets.*`** (masked in logs); see [Security and this public document](#security-and-this-public-document).
 
 ---
 
@@ -362,7 +425,8 @@ Exact steps match the repo; the snippet above may omit some `if:` / step names. 
 | Symptom | Things to check |
 |--------|-------------------|
 | **403 on `aws s3 sync`** | IAM policy includes `s3:ListBucket` on the bucket ARN and object ARNs; `AWS_REGION` matches bucket region; bucket name correct. |
-| **403 from browser via CloudFront** | OAC bucket policy applied; distribution origin points at correct bucket; custom domain CNAME targets CloudFront. |
+| **403 from browser via CloudFront** | OAC bucket policy applied; distribution origin points at correct bucket; Route 53 **alias** (or `www` **CNAME**) targets the correct distribution; alternate domain names and ACM cert include the hostname you use. |
+| **Wrong site or old host** | `dig NS fsdm.tech @8.8.8.8` shows **awsdns**; apex **`A`**/**AAAA** alias points at **this** CloudFront distribution; clear browser or resolver cache if you recently changed NS. |
 | **Stale assets after deploy** | CloudFront invalidation ran; wait a few minutes; check cache headers on `index.html` vs hashed files. |
 | **Broken deep links** | Custom error responses 403/404 → `index.html` 200; production build uses **`VITE_BASE=/`**. |
 | **OIDC: failed to assume role** | Trust policy `sub` matches `repo:owner/name:ref:refs/heads/branch`; `id-token: write` present; `AWS_ROLE_ARN` correct; branch is allowed. |
@@ -383,7 +447,7 @@ Exact steps match the repo; the snippet above may omit some `if:` / step names. 
 
 | Option | Notes |
 |--------|--------|
-| **API Gateway HTTP API + Lambda** | Cheap for low traffic; configure **CORS** for your site origin or use **`api.example.com`**. |
+| **API Gateway HTTP API + Lambda** | Cheap for low traffic; configure **CORS** for **`https://fsdm.tech`** (or your API subdomain) as allowed origin. |
 | **ECS Fargate** / **App Runner** | Good if you add the existing **Docker** image or a backend service. |
 
 Frontend: use **`VITE_API_URL`** when you add API calls.
